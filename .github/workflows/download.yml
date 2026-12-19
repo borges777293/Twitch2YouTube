@@ -1,0 +1,79 @@
+
+name: Twitch2YouTube
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Operación que se realizará"
+        required: true
+        type: choice
+        options:
+          - estimate
+          - transfer
+      video_url:
+        description: "URL del VOD de Twitch"
+        required: true
+        type: string
+      quality:
+        description: "Calidad seleccionada"
+        required: true
+        type: choice
+        options:
+          - "720"
+          - "1080"
+        default: "720"
+      chat_id:
+        description: "ID del chat de Telegram"
+        required: true
+        type: string
+
+concurrency:
+  group: twitch2youtube-video-transfer
+  cancel-in-progress: false
+
+jobs:
+  process:
+    name: Procesar VOD de Twitch
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar FFmpeg
+        uses: FedericoCarboni/setup-ffmpeg@v3
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install yt-dlp google-api-python-client google-auth google-auth-httplib2 requests
+
+      - name: Comprobar espacio disponible
+        run: |
+          df -h "$RUNNER_TEMP"
+          python -c "import shutil; p=shutil.disk_usage('$RUNNER_TEMP'); print(f'Espacio libre: {p.free / (1024**3):.2f} GB')"
+
+      - name: Ejecutar operación
+        env:
+          ACTION: ${{ inputs.action }}
+          VIDEO_URL: ${{ inputs.video_url }}
+          QUALITY: ${{ inputs.quality }}
+          CHAT_ID: ${{ inputs.chat_id }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: python downloader.py
+
+      - name: Limpiar archivos temporales
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP"/*
+          df -h "$RUNNER_TEMP"
