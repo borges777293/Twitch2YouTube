@@ -6,6 +6,7 @@ import time
 import math
 import shutil
 import logging
+import json
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,6 +34,12 @@ MAX_PART_GB = os.getenv("MAX_PART_GB", "6").strip()
 CHAT_ID = os.getenv("CHAT_ID", "").strip()
 CALLBACK_URL = os.getenv("CALLBACK_URL", "").strip()
 CALLBACK_SECRET = os.getenv("APPS_SCRIPT_SECRET", "").strip()
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()
+GITHUB_REPOSITORY = os.getenv("GITHUB_REPOSITORY", "borges777293/Twitch2YouTube").strip()
+GITHUB_REF = os.getenv("GITHUB_REF_NAME", "main").strip() or "main"
+QUEUE_JSON = os.getenv("QUEUE_JSON", "").strip()
+VIDEOS_JSON = os.getenv("VIDEOS_JSON", "").strip()
+PART_NUMBER = int(os.getenv("PART_NUMBER", "1") or "1")
 
 YOUTUBE_CLIENT_ID = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
 YOUTUBE_CLIENT_SECRET = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
@@ -589,109 +596,48 @@ def upload_to_youtube(video_file, title, description, part_number, total_parts):
 # TRANSFERENCIA SECUENCIAL: DESCARGAR, SUBIR Y BORRAR
 # ============================================================
 
-def run_transfer():
-    logging.info("Consultando el VOD...")
-    info = get_video_info()
-    title = info.get("title") or "Video de Twitch"
+def dispatch_next(queue, videos, next_part_number, title):
+    if not GITHUB_TOKEN:
+        raise RuntimeError("Falta el token interno de GitHub Actions para continuar la siguiente parte.")
 
-    intervals = make_intervals(info)
-    total_parts = len(intervals)
+    payload = {
+        "ref": GITHUB_REF,
+        "inputs": {
+            "action": "transfer",
+            "video_url": VIDEO_URL,
+            "quality": QUALITY,
+            "chat_id": CHAT_ID,
+            "callback_url": CALLBACK_URL,
+            "mode": MODE,
+            "start_seconds": START_SECONDS if MODE == "segment" else "",
+            "end_seconds": END_SECONDS if MODE == "segment" else "",
+            "max_part_gb": MAX_PART_GB,
+            "queue_json": json.dumps(queue, separators=(",", ":")),
+            "videos_json": json.dumps(videos, separators=(",", ":")),
+            "part_number": str(next_part_number)
+        }
+    }
 
-    if total_parts > 1:
-        logging.info("El VOD se procesara en %s partes.", total_parts)
-    else:
-        logging.info("El VOD se procesara en un solo archivo.")
-
-    videos = []
-    total_uploaded_bytes = 0
-    queue = list(intervals)
-    index = 0
-    minimum_part_seconds = 60
-
-    while queue:
-        start, end = queue.pop(0)
-        index += 1
-        total_parts = index + len(queue)
-
-        report_progress(
-            "starting",
-            0,
-            f"Preparando archivo {index} de al menos {total_parts}.",
-            index,
-            total_parts
+    url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/actions/workflows/download.yml/dispatches"
+    response = requests.post(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "X-GitHub-Api-Version": "2022-11-28"
+        },
+        json=payload,
+        timeout=40
+    )
+    if response.status_code not in (201, 204):
+        raise RuntimeError(
+            f"No se pudo iniciar la siguiente parte en GitHub Actions "
+            f"(HTTP {response.status_code}): {response.text[:800]}"
         )
+    logging.info("Siguiente ejecución iniciada para la parte %s.", next_part_number)
 
-        part_dir = WORK_DIR / f"part_{index:03d}"
-        try:
-            video_file, part_dir, actual_size = download_interval(
-                info, start, end, index, total_parts
-            )
-        except PartTooLarge:
-            shutil.rmtree(part_dir, ignore_errors=True)
-            midpoint = (start + end) / 2
-            if end - start <= minimum_part_seconds:
-                raise RuntimeError(
-                    "Una parte supera el objetivo incluso con una duracion "
-                    "minima de 60 segundos. Reduce MAX_PART_GB."
-                )
-            # Reintenta esta seccion como dos intervalos mas pequenos.
-            queue.insert(0, (midpoint, end))
-            queue.insert(0, (start, midpoint))
-            index -= 1
-            logging.warning(
-                "Intervalo demasiado grande; dividido en %s-%s y %s-%s.",
-                timestamp(start), timestamp(midpoint),
-                timestamp(midpoint), timestamp(end)
-            )
-            continue
 
-        # El total puede aumentar si el tamaño real obliga a subdividir.
-        total_parts = len(videos) + 1 + len(queue)
-
-        description = (
-            "Video transferido desde Twitch.\n\n"
-            f"VOD original: {VIDEO_URL}\n"
-            f"Intervalo: {timestamp(start)} - {timestamp(end)}\n"
-            f"Archivo procesado: {index}\n"
-            "Subido automaticamente como video privado."
-        )
-
-        report_progress(
-            "upload",
-            0,
-            "Preparando subida a YouTube.",
-            index,
-            total_parts
-        )
-
-        video_id = upload_to_youtube(
-            video_file,
-            title,
-            description,
-            index,
-            total_parts
-        )
-
-        youtube_url = f"https://www.youtube.com/watch?v={video_id}"
-        videos.append({
-            "title": title,
-            "youtube_url": youtube_url,
-            "video_id": video_id,
-            "size_bytes": actual_size,
-            "start_seconds": int(start),
-            "end_seconds": int(end),
-            "part_number": index,
-            "total_parts": total_parts
-        })
-        total_uploaded_bytes += actual_size
-
-        # Elimina la parte solo despues de confirmar la subida a YouTube.
-        shutil.rmtree(part_dir, ignore_errors=True)
-        logging.info(
-            "Archivo %s subido y eliminado: %s",
-            index, youtube_url
-        )
-
+def finish_transfer(title, videos, total_uploaded_bytes):
     links = "\n".join(
         f"Parte {item['part_number']}: {item['youtube_url']}"
         for item in videos
@@ -700,7 +646,6 @@ def run_transfer():
         f"Transferencia completada. {len(videos)} archivo(s) subido(s) "
         "como privado(s).\n\n" + links
     )
-
     callback(
         "finished",
         title=title,
@@ -714,8 +659,117 @@ def run_transfer():
         privacy="private",
         message=final_message
     )
-
     logging.info("Transferencia finalizada: %s archivo(s).", len(videos))
+
+
+def run_transfer():
+    logging.info("Consultando el VOD...")
+    info = get_video_info()
+    title = info.get("title") or "Video de Twitch"
+
+    if QUEUE_JSON:
+        try:
+            queue = [(float(item[0]), float(item[1])) for item in json.loads(QUEUE_JSON)]
+            videos = json.loads(VIDEOS_JSON) if VIDEOS_JSON else []
+            if not isinstance(videos, list):
+                raise ValueError("El historial de videos no es una lista.")
+        except Exception as exc:
+            raise RuntimeError(f"No se pudo recuperar el estado de la transferencia: {exc}")
+    else:
+        queue = list(make_intervals(info))
+        videos = []
+
+    if not queue:
+        finish_transfer(title, videos, sum(int(item.get("size_bytes", 0)) for item in videos))
+        return
+
+    # Una ejecución de Actions procesa una sola parte. Si el tamaño real
+    # supera el objetivo, divide el intervalo y vuelve a intentar aquí.
+    minimum_part_seconds = 60
+    start, end = queue.pop(0)
+    part_number = max(1, PART_NUMBER)
+    while True:
+        total_parts = len(videos) + 1 + len(queue)
+        report_progress(
+            "starting", 0,
+            f"Preparando archivo {part_number} de al menos {total_parts}.",
+            part_number, total_parts
+        )
+
+        part_dir = WORK_DIR / f"part_{part_number:03d}"
+        try:
+            video_file, part_dir, actual_size = download_interval(
+                info, start, end, part_number, total_parts
+            )
+            break
+        except PartTooLarge:
+            shutil.rmtree(part_dir, ignore_errors=True)
+            midpoint = (start + end) / 2
+            if end - start <= minimum_part_seconds:
+                raise RuntimeError(
+                    "Una parte supera el objetivo incluso con una duración "
+                    "mínima de 60 segundos. Reduce MAX_PART_GB."
+                )
+            # Mantiene el orden cronológico: primera mitad y luego segunda.
+            queue.insert(0, [midpoint, end])
+            start, end = start, midpoint
+            logging.warning(
+                "Intervalo demasiado grande; se subdivide en %s-%s y %s-%s.",
+                timestamp(start), timestamp(midpoint),
+                timestamp(midpoint), timestamp(queue[0][1])
+            )
+            continue
+
+    total_parts = len(videos) + 1 + len(queue)
+    description = (
+        "Video transferido desde Twitch.\n\n"
+        f"VOD original: {VIDEO_URL}\n"
+        f"Intervalo: {timestamp(start)} - {timestamp(end)}\n"
+        f"Archivo procesado: {part_number}\n"
+        "Subido automáticamente como video privado."
+    )
+
+    report_progress(
+        "upload", 0, "Preparando subida a YouTube.",
+        part_number, total_parts
+    )
+    video_id = upload_to_youtube(
+        video_file, title, description, part_number, total_parts
+    )
+    youtube_url = f"https://www.youtube.com/watch?v={video_id}"
+    videos.append({
+        "title": title,
+        "youtube_url": youtube_url,
+        "video_id": video_id,
+        "size_bytes": actual_size,
+        "start_seconds": int(start),
+        "end_seconds": int(end),
+        "part_number": part_number,
+        "total_parts": total_parts
+    })
+
+    # Solo borrar después de que YouTube confirme la subida.
+    shutil.rmtree(part_dir, ignore_errors=True)
+    logging.info("Archivo %s subido y eliminado: %s", part_number, youtube_url)
+
+    if queue:
+        callback(
+            "progress",
+            stage="queued",
+            percent=100,
+            message=f"Archivo {part_number} de al menos {part_number + len(queue)} subido. Preparando el siguiente.",
+            part_number=part_number,
+            total_parts=part_number + len(queue)
+        )
+        dispatch_next(
+            queue,
+            videos,
+            part_number + 1,
+            title
+        )
+    else:
+        total_uploaded_bytes = sum(int(item.get("size_bytes", 0)) for item in videos)
+        finish_transfer(title, videos, total_uploaded_bytes)
 
 
 # ============================================================
