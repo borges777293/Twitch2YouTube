@@ -92,6 +92,9 @@ jobs:
           df -h "$RUNNER_TEMP"
           python -c "import shutil; p=shutil.disk_usage('$RUNNER_TEMP'); print(f'Espacio libre: {p.free / (1024**3):.2f} GB')"
 
+      - name: Validar sintaxis de Python
+        run: python -m py_compile downloader.py
+
       - name: Ejecutar operación
         env:
           ACTION: ${{ inputs.action }}
