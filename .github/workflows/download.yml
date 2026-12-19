@@ -53,6 +53,21 @@ on:
         required: false
         type: string
         default: "6"
+      queue_json:
+        description: "Cola interna de intervalos pendientes"
+        required: false
+        type: string
+        default: ""
+      videos_json:
+        description: "Historial interno de videos subidos"
+        required: false
+        type: string
+        default: ""
+      part_number:
+        description: "Número de parte en curso"
+        required: false
+        type: string
+        default: "1"
 
 concurrency:
   group: twitch2youtube-video-transfer
@@ -60,6 +75,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   process:
@@ -106,6 +122,12 @@ jobs:
           START_SECONDS: ${{ inputs.start_seconds }}
           END_SECONDS: ${{ inputs.end_seconds }}
           MAX_PART_GB: ${{ inputs.max_part_gb }}
+          QUEUE_JSON: ${{ inputs.queue_json }}
+          VIDEOS_JSON: ${{ inputs.videos_json }}
+          PART_NUMBER: ${{ inputs.part_number }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
           APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
