@@ -49,7 +49,9 @@ logging.basicConfig(
 
 last_progress_time = 0
 last_progress_percent = -1
-youtube_service = None
+
+class PartTooLarge(RuntimeError):
+    pass
 
 
 # ============================================================
@@ -487,10 +489,8 @@ def download_interval(info, start, end, part_number, total_parts):
 
     max_bytes = float(MAX_PART_GB) * GIB
     if actual_size > max_bytes:
-        raise RuntimeError(
-            f"La parte {part_number} ocupa {actual_size / GIB:.2f} GB, "
-            f"por encima del objetivo de {MAX_PART_GB} GB. "
-            "Reduce MAX_PART_GB y vuelve a intentarlo."
+        raise PartTooLarge(
+            f"La parte ocupa {actual_size / GIB:.2f} GB; se dividira en dos."
         )
 
     return video_file, part_dir, actual_size
@@ -604,25 +604,55 @@ def run_transfer():
 
     videos = []
     total_uploaded_bytes = 0
+    queue = list(intervals)
+    index = 0
+    minimum_part_seconds = 60
 
-    for index, (start, end) in enumerate(intervals, start=1):
+    while queue:
+        start, end = queue.pop(0)
+        index += 1
+        total_parts = index + len(queue)
+
         report_progress(
             "starting",
             0,
-            f"Preparando parte {index} de {total_parts}.",
+            f"Preparando archivo {index} de al menos {total_parts}.",
             index,
             total_parts
         )
 
-        video_file, part_dir, actual_size = download_interval(
-            info, start, end, index, total_parts
-        )
+        part_dir = WORK_DIR / f"part_{index:03d}"
+        try:
+            video_file, part_dir, actual_size = download_interval(
+                info, start, end, index, total_parts
+            )
+        except PartTooLarge:
+            shutil.rmtree(part_dir, ignore_errors=True)
+            midpoint = (start + end) / 2
+            if end - start <= minimum_part_seconds:
+                raise RuntimeError(
+                    "Una parte supera el objetivo incluso con una duracion "
+                    "minima de 60 segundos. Reduce MAX_PART_GB."
+                )
+            # Reintenta esta seccion como dos intervalos mas pequenos.
+            queue.insert(0, (midpoint, end))
+            queue.insert(0, (start, midpoint))
+            index -= 1
+            logging.warning(
+                "Intervalo demasiado grande; dividido en %s-%s y %s-%s.",
+                timestamp(start), timestamp(midpoint),
+                timestamp(midpoint), timestamp(end)
+            )
+            continue
+
+        # El total puede aumentar si el tamaño real obliga a subdividir.
+        total_parts = len(videos) + 1 + len(queue)
 
         description = (
             "Video transferido desde Twitch.\n\n"
             f"VOD original: {VIDEO_URL}\n"
             f"Intervalo: {timestamp(start)} - {timestamp(end)}\n"
-            f"Parte: {index}/{total_parts}\n"
+            f"Archivo procesado: {index}\n"
             "Subido automaticamente como video privado."
         )
 
@@ -658,8 +688,8 @@ def run_transfer():
         # Elimina la parte solo despues de confirmar la subida a YouTube.
         shutil.rmtree(part_dir, ignore_errors=True)
         logging.info(
-            "Parte %s/%s subida y eliminada: %s",
-            index, total_parts, youtube_url
+            "Archivo %s subido y eliminado: %s",
+            index, youtube_url
         )
 
     links = "\n".join(
