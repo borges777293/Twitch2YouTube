@@ -5,18 +5,18 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "Operación que se realizará"
+        description: "Operación"
         required: true
         type: choice
         options:
           - estimate
           - transfer
       video_url:
-        description: "URL del VOD de Twitch"
+        description: "URL del VOD"
         required: true
         type: string
       quality:
-        description: "Calidad seleccionada"
+        description: "Calidad"
         required: true
         type: choice
         options:
@@ -24,13 +24,20 @@ on:
           - "1080"
         default: "720"
       chat_id:
-        description: "ID del chat de Telegram"
+        description: "ID del chat"
+        required: true
+        type: string
+      callback_url:
+        description: "URL de Apps Script"
         required: true
         type: string
 
 concurrency:
   group: twitch2youtube-video-transfer
   cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   process:
@@ -66,7 +73,8 @@ jobs:
           VIDEO_URL: ${{ inputs.video_url }}
           QUALITY: ${{ inputs.quality }}
           CHAT_ID: ${{ inputs.chat_id }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          APPS_SCRIPT_SECRET: ${{ secrets.APPS_SCRIPT_SECRET }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
@@ -75,5 +83,5 @@ jobs:
       - name: Limpiar archivos temporales
         if: always()
         run: |
-          rm -rf "$RUNNER_TEMP"/*
+          rm -rf "$RUNNER_TEMP/twitch2youtube"
           df -h "$RUNNER_TEMP"
